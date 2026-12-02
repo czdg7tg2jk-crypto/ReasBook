@@ -1,0 +1,85 @@
+name: Verify Sendov with ReasBook Comparator
+on:
+  push:
+    branches: [verification/sendov-comparator-linux-20261202]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      MATHLIB_NO_CACHE_ON_UPDATE: "1"
+      REASBOOK_PYTHON_BIN: /usr/bin/python3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare published verification tools
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o "$RUNNER_TEMP/elan.sh"
+          sh "$RUNNER_TEMP/elan.sh" -y --default-toolchain none
+          export PATH="$HOME/.elan/bin:$PATH"
+          cd ReasBook
+          lean --version
+          echo "$(lean --print-prefix)/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          git clone --depth 1 --branch v4.32.0 https://github.com/leanprover/comparator "$RUNNER_TEMP/comparator"
+          git clone --filter=blob:none --no-checkout https://github.com/optpku/ReasBook "$RUNNER_TEMP/sdk"
+          git -C "$RUNNER_TEMP/sdk" sparse-checkout set sdk
+          git -C "$RUNNER_TEMP/sdk" checkout 01343e7059a2dcb1d0c84fa27cd054a48eaa11fe
+          (cd "$RUNNER_TEMP/comparator" && lake build lean4export comparator)
+          GOBIN="$RUNNER_TEMP/bin" go install github.com/zouuup/landrun/cmd/landrun@v0.1.17
+          df -h .
+      - name: Build project and frozen interfaces
+        working-directory: ReasBook
+        run: |
+          # Load the exact dependency revisions in the repository manifest.
+          lake env lean --version
+          mapfile -t mods < <(sed -nE 's/^(public )?import (Mathlib[.a-zA-Z0-9_]*).*$/\2/p' $(find Papers/HigherDerivativeSendov_2026 -name '*.lean') | sort -u)
+          lake exe cache get "${mods[@]}"
+          cd verification/HigherDerivativeSendov_2026
+          lake update --keep-toolchain
+          lake build SendovChallenge SendovSolution
+      - name: Compare all ten theorems and replay proofs
+        working-directory: ReasBook/verification/HigherDerivativeSendov_2026
+        run: |
+          export PATH="$(lean --print-prefix)/bin:$PATH"
+          df -h . /mnt
+          free -h
+          swapdir=/mnt
+          spare=$(df -Pm "$swapdir" | awk 'NR==2{print $4}')
+          size=$((spare - 2500))
+          if (( size > 24000 )); then size=24000; fi
+          if (( size > 1024 )); then
+            sudo fallocate -l "${size}M" "$swapdir/sendov.swap"
+            sudo chmod 600 "$swapdir/sendov.swap"
+            sudo mkswap "$swapdir/sendov.swap"
+            sudo swapon "$swapdir/sendov.swap"
+          fi
+          # v0.1.17 accepts the program after --. Preserve every sandbox option.
+          cat > "$RUNNER_TEMP/landrun-adapter" <<'SH'
+          #!/usr/bin/env bash
+          set -eu
+          flags=()
+          while (( $# )); do
+            case "$1" in
+              --env|--ro|--rox|--rw|--rwx) flags+=("$1" "$2"); shift 2 ;;
+              -*) flags+=("$1"); shift ;;
+              *) break ;;
+            esac
+          done
+          exec "$RUNNER_TEMP/bin/landrun" "${flags[@]}" -- "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/landrun-adapter"
+          "$RUNNER_TEMP/sdk/sdk/comparator/bin/comparator" compare . config.json \
+            --comparator-root "$RUNNER_TEMP/comparator" --no-build --verify-outputs \
+            --lean4export-bin "$RUNNER_TEMP/comparator/.lake/packages/lean4export/.lake/build/bin/lean4export" \
+            --landrun-bin "$RUNNER_TEMP/landrun-adapter" --timeout 10800 --result-file .lake/verdict.json
+      - name: Report structured verdict
+        if: always()
+        working-directory: ReasBook/verification/HigherDerivativeSendov_2026
+        run: |
+          if test -f .lake/verdict.json; then
+            jq '{status, accepted, stage, returncode, error, duration_seconds}' .lake/verdict.json
+          fi
