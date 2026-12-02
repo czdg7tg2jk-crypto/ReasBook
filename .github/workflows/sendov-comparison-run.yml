@@ -72,10 +72,10 @@ jobs:
           exec "$RUNNER_TEMP/bin/landrun" "${flags[@]}" -- "$@"
           SH
           chmod +x "$RUNNER_TEMP/landrun-adapter"
-          "$RUNNER_TEMP/sdk/sdk/comparator/bin/comparator" compare . config.json \
+          "$RUNNER_TEMP/sdk/sdk/comparator/bin/comparator" compare "$PWD" config.json \
             --comparator-root "$RUNNER_TEMP/comparator" --no-build --verify-outputs \
             --lean4export-bin "$RUNNER_TEMP/comparator/.lake/packages/lean4export/.lake/build/bin/lean4export" \
-            --landrun-bin "$RUNNER_TEMP/landrun-adapter" --timeout 10800 --result-file .lake/verdict.json
+            --landrun-bin "$RUNNER_TEMP/landrun-adapter" --timeout 10800 --result-file "$PWD/.lake/verdict.json"
       - name: Report structured verdict
         if: always()
         working-directory: ReasBook/verification/HigherDerivativeSendov_2026
